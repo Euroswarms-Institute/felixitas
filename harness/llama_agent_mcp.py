@@ -14,7 +14,7 @@ Permission policy (non-yolo sessions; `--policy`):
   yolo:           session runs with llama-agent --yolo semantics (no prompts at all). Only for throwaway sandboxes.
 Stdlib only (no MCP SDK needed): newline-delimited JSON-RPC 2.0 on stdin/stdout, logs on stderr.
 """
-import argparse, http.client, json, os, sys, time, urllib.parse
+import argparse, http.client, json, os, re, sys, time, urllib.parse
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--agent-url', default=os.environ.get('LLAMA_AGENT_URL', 'http://127.0.0.1:8081'))
@@ -119,7 +119,7 @@ def run_task(a):
         elif event in ('completed', 'error'):
             done = (event, ev); break
     c.close()
-    final = ''.join(text).strip() or '(no final message)'
+    final = re.sub(r'<tool_call>.*?</tool_call>\s*', '', ''.join(text), flags=re.S).strip() or '(no final message)'   # tool calls are in STEPS
     rep = [f'llama-agent finished: {done[0] if done else "stream ended"} {json.dumps(done[1])[:300] if done else ""}',
            '', 'FINAL ANSWER:', final, '', f'STEPS ({len([s for s in steps if not s.startswith("  ")])} tool calls, last 40 shown):']
     rep += steps[-80:]

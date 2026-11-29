@@ -36,7 +36,7 @@ python3 harness/test_gateway.py                      # optional: gateway self-te
 harness/start_harness.sh stop
 ```
 
-Knobs: `CTX` (real context, default 65536), `NCMOE` (expert layers kept on the CPU, default 31), `THREADS` (4),
+Knobs: `CTX` (real context, default 32768; 64k does not fit a 4 GB GPU at the fast `NCMOE=31` setting, and the gateway advertises 1M to clients regardless), `NCMOE` (expert layers kept on the CPU, default 31), `THREADS` (4),
 `MODEL`, `BIN`, `AGENT=0` to skip llama-agent-server.
 
 For Hermes Agent, merge `hermes/config.yaml` into `~/.hermes/config.yaml` and set the path of `llama_agent_mcp.py`.

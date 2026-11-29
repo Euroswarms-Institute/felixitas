@@ -8,14 +8,15 @@
 # HEAVY: loads the 8.3 GB model (GPU + ~11 GB RAM, all CPU cores busy while generating). Per the machine rules, only
 # start it when the user wants it (never as a background test). Stop with: tools/harness/start_harness.sh stop
 #
-# Knobs (env): CTX real context (default 65536; Hermes needs >= 64k advertised - the gateway advertises 1M anyway),
+# Knobs (env): CTX real context (default 32768: 64k does not fit 4 GB VRAM at NCMOE=31; the gateway advertises 1M),
 #   NCMOE expert layers kept on CPU (31 = the measured 15.5 tok/s config at 8k; raise if VRAM runs out at large CTX),
 #   THREADS (4), MODEL, AGENT=0 to skip llama-agent-server, NO_LIMIT=1 to skip the systemd memory cap.
 # Thermal: llama-server runs under tools/harness/thermal_guard.sh (SIGSTOP >= 93 C, SIGCONT <= 80 C); log runs/harness/thermal.log
 set -u
-H=$(cd "$(dirname "$0")/../.." && pwd)
+H=$(cd "$(dirname "$0")/.." && pwd)   # repo root (this script lives in harness/)
 B=${BIN:-$H/llama.cpp/llama.cpp-felixitas/build/bin}; AB=${AGENT_BIN:-$B}   # llama-server | llama-agent-server
-MODEL=${MODEL:-$H/models/felixitas-r2-iq3.gguf}   # hf download EuroswarmsInstitute/felixitas felixitas-r2-iq3.gguf --local-dir models; CTX=${CTX:-65536}; NCMOE=${NCMOE:-31}; THREADS=${THREADS:-4}
+# model: hf download EuroswarmsInstitute/felixitas felixitas-r2-iq3.gguf --local-dir models
+MODEL=${MODEL:-$H/models/felixitas-r2-iq3.gguf}; CTX=${CTX:-32768}; NCMOE=${NCMOE:-31}; THREADS=${THREADS:-4}
 RUN=${XDG_RUNTIME_DIR:-/tmp}/felix-harness; mkdir -p $RUN; LOGS=$H/runs/harness; mkdir -p $LOGS
 PY=${PYTHON:-python3}
 
