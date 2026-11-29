@@ -57,6 +57,9 @@ ap.add_argument('--summary-input-chars', type=int, default=30000, help='cap on a
 ap.add_argument('--no-archive-tool', action='store_true')
 ap.add_argument('--antiloop', action=argparse.BooleanOptionalAction, default=True)
 ap.add_argument('--resample', type=int, default=3)
+ap.add_argument('--error-guard', action=argparse.BooleanOptionalAction, default=True,
+                help='after N identical tool errors in a row, annotate the latest tool result with the tool schema')
+ap.add_argument('--error-repeat', type=int, default=3)
 ap.add_argument('--dry-last-n', type=int, default=0, help='DRY window (0 = --real-ctx); must be >= 0 for llama-server')
 ap.add_argument('--default-max-tokens', type=int, default=16384)
 ap.add_argument('--reasoning-budget', type=int, default=4096, help='per-step thinking budget (0 = off); the fork then forces the end of reasoning')
@@ -154,6 +157,59 @@ def sig(m):
 
 
 # ---------------------------------------------------------------- upstream
+ERR_RE = re.compile(r"(error|exception|traceback|unknown tool|not found|no such|missing \d+ required|unexpected keyword|"
+                    r"invalid|did you mean|is not defined|cannot import|no module named|permission denied)", re.I)
+
+
+def err_sig(text):
+    """normalized signature of the error line in a tool result (None = not an error)"""
+    for line in (text or '').splitlines()[::-1]:
+        if ERR_RE.search(line):
+            return re.sub(r"0x[0-9a-f]+|\d+", "#", line.strip())[:160]
+    return None
+
+
+def error_guard(msgs, tools):
+    """Real-world failure (11-29 report): the model sent the same malformed call ~10x and kept calling an invented
+    tool after 'Unknown tool'. After --error-repeat tool results in a row with the same error signature, append a note
+    to the LATEST tool result (environment feedback, not a user instruction) with that tool's schema."""
+    if not o.error_guard:
+        return msgs
+    names = {}
+    for m in msgs:
+        for t in (m.get('tool_calls') or []) if m.get('role') == 'assistant' else []:
+            names[t.get('id')] = (t.get('function') or {}).get('name')
+    streak = []
+    for i in range(len(msgs) - 1, -1, -1):
+        m = msgs[i]
+        if m.get('role') == 'tool':
+            sg = err_sig(text_of(m))
+            if sg is None:
+                break
+            streak.append((i, names.get(m.get('tool_call_id')), sg))
+            if len(streak) >= o.error_repeat:
+                break
+        elif m.get('role') != 'assistant':
+            break
+    if len(streak) < o.error_repeat or len({(n, sg) for _, n, sg in streak}) != 1:
+        return msgs
+    i, name, sg = streak[0]
+    schema = next((t.get('function') for t in tools or [] if (t.get('function') or {}).get('name') == name), None)
+    avail = [(t.get('function') or {}).get('name') for t in tools or []]
+    if schema is None:
+        note = (f"[felix-gateway] The last {o.error_repeat} calls failed the same way ({sg}). Tool `{name}` is not one of "
+                f"the available tools: {', '.join(n for n in avail if n)}. Do not call it again.")
+    else:
+        note = (f"[felix-gateway] The last {o.error_repeat} calls to `{name}` failed with the same error ({sg}). "
+                f"Repeating the call will fail again. Its schema is: {json.dumps(schema.get('parameters') or {}, ensure_ascii=False)[:3000]} "
+                f"- change the shape of the arguments to match it exactly, or take a different approach.")
+    S['stats']['error_guard'] = S['stats'].get('error_guard', 0) + 1
+    log(f'error guard: {name} x{o.error_repeat} ({sg[:60]})')
+    out = list(msgs)
+    out[i] = dict(msgs[i], content=(text_of(msgs[i]) + "\n\n" + note))
+    return out
+
+
 async def upstream(path, body, timeout=None):
     h = {'Content-Type': 'application/json'}
     if o.upstream_key:
@@ -341,7 +397,7 @@ async def generate(body):
     client_msgs = body.get('messages') or []
     up_msgs, key, active = await build_context(body)
     req = {k: v for k, v in body.items() if k not in ('stream', 'stream_options', 'model')}
-    req['messages'] = up_msgs
+    req['messages'] = error_guard(up_msgs, req.get('tools'))
     if not (req.get('max_tokens') or req.get('max_completion_tokens')):
         req['max_tokens'] = o.default_max_tokens
     if o.reasoning_budget > 0 and 'reasoning_budget_tokens' not in req and 'thinking_budget_tokens' not in req:
