@@ -357,6 +357,18 @@ async def generate(body):
             return st, data
         resp = json.loads(data)
         msg = resp['choices'][0]['message']
+        if req.get('tools') and resp['choices'][0].get('finish_reason') == 'length' and not msg.get('tool_calls'):
+            for k in range(2):                             # length rescue: tight thinking budget until a tool call
+                r2 = dict(req, temperature=max(float(req.get('temperature') or 0.6), 1.0), seed=random.randrange(1 << 30),
+                          reasoning_budget_tokens=512 if k else 1024, reasoning_budget_message=o.reasoning_budget_message,
+                          max_tokens=min(int(req.get('max_tokens') or o.default_max_tokens), 6144),
+                          dry_multiplier=0.8, dry_base=1.75, dry_allowed_length=3, dry_penalty_last_n=DRY_N)
+                st2, d2 = await upstream('/v1/chat/completions', r2)
+                m2 = first_msg(d2) if st2 == 200 else None
+                if m2 and m2.get('tool_calls'):
+                    resp, msg = json.loads(d2), m2
+                    S['stats']['rescued'] = S['stats'].get('rescued', 0) + 1; log(f'length rescue after {k + 1} retry(ies)')
+                    break
         pt = (resp.get('usage') or {}).get('prompt_tokens')
         if pt:                                             # calibrate chars-per-token for the estimator
             S['cpt'] = 0.8 * S['cpt'] + 0.2 * max(1.5, min(6.0, sent_chars / pt))
