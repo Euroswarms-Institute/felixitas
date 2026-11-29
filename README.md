@@ -1,0 +1,44 @@
+# Felixitas harness + llama.cpp fork
+
+The runtime stack for **Felixitas**, an agentic coding model built for laptop-class hardware (about 15 tok/s on a
+4 GB RTX 3050 laptop): a llama.cpp fork with a built-in coding agent, and an OpenAI-compatible gateway with
+MemGPT-style virtual context for long agent sessions. Made to sit under [Hermes Agent](https://hermes-agent.nousresearch.com).
+
+```
+Hermes Agent ──/v1──▶ felix-gateway :8090 ──▶ llama-server :8080   (Felixitas llama.cpp fork)
+     │                    ▲   virtual context · anti-loop · thinking budget · buffered SSE
+     └──MCP──▶ llama_agent_mcp.py ──▶ llama-agent-server :8081 ──┘   (delegated sub-tasks)
+```
+
+The model weights live on Hugging Face (`EuroswarmsInstitute/felixitas`).
+
+## Contents
+
+| Path | What |
+|---|---|
+| `harness/felix_gateway.py` | The endpoint. Virtual context: old turns are evicted in blocks to a per-conversation SQLite FTS5 archive, folded into a running summary, and recalled on demand (automatic BM25 recall plus a hidden `archive_search` tool the gateway runs itself). Anti-loop: a reply that would repeat the previous tool call is re-sampled. Per-step thinking budget. Advertises a 1M context. |
+| `harness/llama_agent_mcp.py` | MCP stdio server: `llama_agent_delegate(task, working_dir, max_iterations)` for Hermes, with a safe permission policy. |
+| `harness/start_harness.sh` | Starts llama-server -> gateway -> llama-agent-server; `stop` to stop. Runs the model server under `thermal_guard.sh`. |
+| `harness/test_gateway.py` | End-to-end test of the gateway against a fake llama-server (no model needed). |
+| `llama.cpp/felixitas-fork.patch` | The fork as one patch on upstream llama.cpp `e087c6c`: llama-agent (`llama-agent`, `llama-agent-server`, ported from gary149/llama-agent and adapted to the current server API), the `moestat` expert-statistics tool, and an expert-selection bias in the MoE graph. |
+| `llama.cpp/build_fork.sh` | Fetches upstream at `e087c6c`, applies the patch, builds `llama-server`, `llama-agent`, `llama-agent-server`. |
+| `hermes/config.yaml` | Hermes Agent configuration (custom provider + llama-agent MCP server). |
+| `docs/harness.md` | Design and operation notes. |
+
+## Quick start
+
+```bash
+bash llama.cpp/build_fork.sh 86                     # CUDA arch (86 = RTX 30xx); omit the argument for CPU-only
+hf download EuroswarmsInstitute/felixitas felixitas-r2-iq3.gguf --local-dir models
+pip install aiohttp
+harness/start_harness.sh                             # endpoint: http://127.0.0.1:8090/v1, model "felixitas"
+python3 harness/test_gateway.py                      # optional: gateway self-test, no model needed
+harness/start_harness.sh stop
+```
+
+Knobs: `CTX` (real context, default 65536), `NCMOE` (expert layers kept on the CPU, default 31), `THREADS` (4),
+`MODEL`, `BIN`, `AGENT=0` to skip llama-agent-server.
+
+For Hermes Agent, merge `hermes/config.yaml` into `~/.hermes/config.yaml` and set the path of `llama_agent_mcp.py`.
+
+See `THIRD_PARTY_NOTICES.md` for the licenses of the bundled third-party code.

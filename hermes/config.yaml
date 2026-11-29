@@ -1,0 +1,23 @@
+model:
+  provider: custom
+  default: felixitas
+  base_url: http://127.0.0.1:8090/v1
+  api_key: local                      # any value; set FELIX_GATEWAY_KEY on the gateway to require one
+  context_length: 1048576             # pin it (the gateway also reports this on /v1/models)
+
+providers:
+  felix:
+    api: http://127.0.0.1:8090/v1
+    transport: chat_completions
+    request_timeout_seconds: 3600     # long agent steps on a laptop
+    stale_timeout_seconds: 900
+
+compression:
+  enabled: true                       # stays as a safety net; with a 1M window it triggers at ~500k tokens
+  threshold: 0.50
+
+mcp_servers:
+  llama_agent:
+    command: python3
+    args: ["/path/to/felixitas/harness/llama_agent_mcp.py", "--agent-url", "http://127.0.0.1:8081", "--timeout", "3500"]
+    timeout: 3600                     # Hermes' MCP tool-call default is 300 s; delegated tasks run much longer
