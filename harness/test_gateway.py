@@ -115,6 +115,15 @@ async def main():
             calls = [c for e in ev for ch in e.get('choices', []) for c in ch['delta'].get('tool_calls', [])]
             check('stream: tool call delta', calls and 'cat go.mod' in calls[0]['function']['arguments'])
             check('stream: finish + usage + DONE', any(ch.get('finish_reason') for e in ev for ch in e.get('choices', [])) and any('usage' in e for e in ev) and raw.rstrip().endswith('data: [DONE]'))
+            # 8) client dropped the model's reasoning from history (most OpenAI clients do) -> the gateway restores it, so the
+            #    hybrid model's prompt cache stays valid; preserve_thinking keeps the prefix stable across user turns
+            c = convo(2) + [{'role': 'assistant', 'content': 'done'}, {'role': 'user', 'content': 'and now run the tests?'}]
+            async with post({'messages': c, 'tools': TOOLS}) as r:
+                await r.json()
+            am = [m for m in LOG[-1]['messages'] if m.get('role') == 'assistant']
+            check('reasoning restored into dropped history', am[-1].get('reasoning_content') == 'thinking...', am[-1])
+            check('other assistant turns untouched', all('reasoning_content' not in m for m in am[:-1]))
+            check('preserve_thinking sent upstream', (LOG[-1].get('chat_template_kwargs') or {}).get('preserve_thinking') is True)
             # 7) client rewrote history (e.g. Hermes' own compression) -> archive reset, no stale summary
             rew = convo(40); rew[3]['content'] = 'REWRITTEN'
             rew = rew[:2] + rew[2:][-30:]

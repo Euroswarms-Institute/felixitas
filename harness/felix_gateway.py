@@ -32,7 +32,7 @@ What it adds on top of a plain llama-server endpoint:
 Run:  python3 felix_gateway.py --upstream http://127.0.0.1:8080 --listen 8090 --real-ctx 65536
 Then point Hermes at http://127.0.0.1:8090/v1 (provider: custom). See docs/harness.md.
 """
-import argparse, asyncio, hashlib, json, os, random, re, sqlite3, time, uuid
+import argparse, asyncio, collections, hashlib, json, os, random, re, sqlite3, time, uuid
 import aiohttp
 from aiohttp import web
 
@@ -68,6 +68,13 @@ ap.add_argument('--stream', choices=['buffered', 'passthrough'], default='buffer
 ap.add_argument('--heartbeat', type=float, default=10)
 ap.add_argument('--db', default=os.path.expanduser('~/.felix/gateway.db'))
 ap.add_argument('--log-level', choices=['info', 'debug'], default='info')
+ap.add_argument('--restore-reasoning', action=argparse.BooleanOptionalAction, default=True,
+                help="put the model's own reasoning back into assistant history when the client dropped it: Qwen3.6 is a "
+                     "hybrid Gated-DeltaNet model whose recurrent state cannot roll back, so a changed prefix makes "
+                     "llama-server re-process the whole prompt every turn (llama.cpp #22384: 12k tokens -> ~50)")
+ap.add_argument('--preserve-thinking', action=argparse.BooleanOptionalAction, default=True,
+                help='chat_template_kwargs.preserve_thinking=true: keep the reasoning of ALL past turns, so the prompt '
+                     'prefix stays identical across user turns too (cache reuse instead of re-prefill)')
 o = ap.parse_args()
 BUDGET = o.real_ctx - o.reserve
 DRY_N = o.dry_last_n or o.real_ctx
@@ -149,6 +156,47 @@ def safe_cut(tail, i):
     while i < len(tail) and tail[i].get('role') == 'tool':
         i += 1
     return i
+
+
+REASON = collections.OrderedDict()   # assistant-message signature -> the reasoning the model produced for it
+
+
+def asig(m):
+    """signature of an assistant message as a client echoes it back (content + normalized tool calls)"""
+    tc = []
+    for t in m.get('tool_calls') or []:
+        f = t.get('function') or {}
+        a = f.get('arguments')
+        try:
+            a = json.dumps(json.loads(a) if isinstance(a, str) else a, sort_keys=True)
+        except Exception:
+            a = str(a)
+        tc.append([f.get('name'), a])
+    return hashlib.sha1(json.dumps([text_of({'content': m.get('content')}).strip(), tc]).encode()).hexdigest()
+
+
+def remember_reasoning(m):
+    r = m.get('reasoning_content')
+    if o.restore_reasoning and r:
+        k = asig(m); REASON[k] = r; REASON.move_to_end(k)
+        while len(REASON) > 20000:
+            REASON.popitem(last=False)
+
+
+def restore_reasoning(msgs):
+    if not o.restore_reasoning:
+        return msgs
+    out, n = [], 0
+    for m in msgs:
+        if m.get('role') == 'assistant' and not m.get('reasoning_content'):
+            r = m.get('reasoning') if isinstance(m.get('reasoning'), str) else None   # OpenRouter-style field name
+            r = r or REASON.get(asig(m))
+            if r:
+                m = dict(m, reasoning_content=r); m.pop('reasoning', None); n += 1
+        out.append(m)
+    if n:
+        S['stats']['reasoning_restored'] = S['stats'].get('reasoning_restored', 0) + n
+    return out
 
 
 def sig(m):
@@ -397,7 +445,9 @@ async def generate(body):
     client_msgs = body.get('messages') or []
     up_msgs, key, active = await build_context(body)
     req = {k: v for k, v in body.items() if k not in ('stream', 'stream_options', 'model')}
-    req['messages'] = error_guard(up_msgs, req.get('tools'))
+    req['messages'] = restore_reasoning(error_guard(up_msgs, req.get('tools')))
+    if o.preserve_thinking:
+        ck = dict(req.get('chat_template_kwargs') or {}); ck.setdefault('preserve_thinking', True); req['chat_template_kwargs'] = ck
     if not (req.get('max_tokens') or req.get('max_completion_tokens')):
         req['max_tokens'] = o.default_max_tokens
     if o.reasoning_budget > 0 and 'reasoning_budget_tokens' not in req and 'thinking_budget_tokens' not in req:
@@ -460,6 +510,7 @@ async def generate(body):
         msg.pop('tool_calls', None)
         if resp['choices'][0].get('finish_reason') == 'tool_calls':
             resp['choices'][0]['finish_reason'] = 'stop'
+    remember_reasoning(msg)
     resp['model'] = o.model_name
     return 200, resp
 
